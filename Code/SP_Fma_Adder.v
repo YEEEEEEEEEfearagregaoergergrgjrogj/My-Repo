@@ -51,8 +51,21 @@ module SP_Fma_Adder (
     reg [51:0] mant_sum_52;
     reg signed [13:0] final_exp;
     reg s_bit_reg, round_up;
-    reg [24:0] rounded_mant;
-    
+
+    wire [24:0] rounded_mant=mant_sum_52[50:27] + round_up;
+    reg        round_up_unbounded;
+    always@(*)begin
+        case (rounding_mode)
+            3'b000: round_up_unbounded = mant_sum_52[25];
+            3'b001: round_up_unbounded = 0;
+            3'b010: round_up_unbounded = (mant_sum_52[25] | mant_sum_52[24] | (|mant_sum_52[23:0]) | s_bit_reg) & result_sign;
+            3'b011: round_up_unbounded = (mant_sum_52[25] | mant_sum_52[24] | (|mant_sum_52[23:0]) | s_bit_reg) & ~result_sign;
+            3'b100: round_up_unbounded = mant_sum_52[25];
+            default: round_up_unbounded = 0;
+        endcase
+    end
+    wire        is_tiny_after_round=(final_exp == 14'd1) && !mant_sum_52[50] && ((mant_sum_52[49:26] != 24'hffffff) || !round_up_unbounded);
+
     reg s_bit_calc;
     integer k;
     always @(*) begin
@@ -81,14 +94,14 @@ module SP_Fma_Adder (
 
                 SPECIAL_VAL: begin
                     if (prod_is_invalid || c_snan) begin
-                        flag_invalid <= 1; result_sign <= 0; result_exp <= 8'hFF; result_mant <= {2'b11, 22'd0}; done <= 1; state <= WAITING;
+                        flag_invalid <= 1; result_sign <= 0; result_exp <= 8'hFF; result_mant <= {2'b11, 22'd0}; done <= 1; state <= WAITING;//SNAN => 7fc00000
                     end else if (prod_is_nan || c_nan) begin
                         result_sign <= 0; result_exp <= 8'hFF; result_mant <= {2'b11, 22'd0}; done <= 1; state <= WAITING;
                     end else if (prod_is_inf && c_inf) begin
                         if (eff_prod_sign != eff_sign_c) begin
                             flag_invalid <= 1; result_sign <= 0; result_exp <= 8'hFF; result_mant <= {2'b11, 22'd0};
                         end else begin
-                            result_sign <= eff_prod_sign; result_exp <= 8'hFF; result_mant <= 24'd0;
+                            result_sign <= eff_prod_sign; result_exp <= 8'hFF; result_mant <= 24'd0;//無窮大
                         end
                         done <= 1; state <= WAITING;
                     end else if (prod_is_inf) begin
@@ -100,7 +113,7 @@ module SP_Fma_Adder (
                         result_exp <= 0; result_mant <= 0; done <= 1; state <= WAITING;
                     end else if (c_denorm) begin
                         state <= NORM_C;
-                    end else begin
+                    end else begin//normal  
                         mant_c_48 <= {mant_c, 24'd0};
                         state <= ALIGN;
                     end
@@ -144,10 +157,11 @@ module SP_Fma_Adder (
                         if (s_bit_reg == 0) begin 
                             result_sign <= (rounding_mode == 3'b010) ? 1'b1 : 1'b0; 
                         end
+                        
                         final_exp <= 1; 
                         state <= ROUND;
                     end else if ($signed(final_exp) < 1) begin
-                        mant_sum_52 <= mant_sum_52 >> 1; s_bit_reg <= s_bit_reg | mant_sum_52[0]; final_exp <= final_exp + 1;
+                        mant_sum_52 <= mant_sum_52 >> 1; s_bit_reg <= s_bit_reg | mant_sum_52[0]; final_exp <= final_exp + 1;//normal的次方為1~254
                     end else if (mant_sum_52[51] == 1) begin
                         mant_sum_52 <= mant_sum_52 >> 1; s_bit_reg <= s_bit_reg | mant_sum_52[0]; final_exp <= final_exp + 1;
                     end else if (mant_sum_52[50] == 0 && final_exp > 1) begin
@@ -164,38 +178,45 @@ module SP_Fma_Adder (
                         3'b001: round_up <= 0;
                         3'b010: round_up <= (mant_sum_52[26] | mant_sum_52[25] | (|mant_sum_52[24:0]) | s_bit_reg) & result_sign;
                         3'b011: round_up <= (mant_sum_52[26] | mant_sum_52[25] | (|mant_sum_52[24:0]) | s_bit_reg) & ~result_sign;
-                        3'b100: round_up <= (mant_sum_52[26] | mant_sum_52[25] | (|mant_sum_52[24:0]) | s_bit_reg);
+                        3'b100: round_up <= mant_sum_52[26];
                         default: round_up <= 0;
                     endcase
                     state <= PACK;
                 end
 
                 PACK: begin
-                    rounded_mant = mant_sum_52[50:27] + round_up;
                     
-                    if (rounded_mant == 0) begin
+                    if((rounded_mant[24] && (final_exp >= 14'sd254)) || (!rounded_mant[24] && (final_exp >= 14'sd255)) )begin
+                        flag_overflow <= 1; 
+                        flag_inexact <= 1;
+                        if((rounding_mode==3'b001) || ((rounding_mode==3'b010) && !result_sign) || ((rounding_mode==3'b011) && result_sign))begin
+                            result_exp <= 8'hFE;
+                            result_mant <= 24'hffffff;
+                        end
+                        else begin
+                            result_exp <= 8'hFF;
+                            result_mant <= 0;
+                        end
+                    end
+                    else if (rounded_mant == 0) begin
                         
                         result_exp <= 0; result_mant <= 0;
                         if (flag_inexact) flag_underflow <= 1; 
-                    end else if (rounded_mant[24]) begin // Rounding 
-                        if (final_exp >= 14'sd254) begin
-                            flag_overflow <= 1; flag_inexact <= 1; result_exp <= 8'hFF; result_mant <= 24'd0;
-                        end else begin
+                    end 
+                    else if (rounded_mant[24]) begin // Rounding 
                             result_exp <= final_exp + 1; result_mant <= rounded_mant[24:1];
-                        end
                     end else begin
-                        if (final_exp >= 14'sd255) begin
-                            flag_overflow <= 1; flag_inexact <= 1; result_exp <= 8'hFF; result_mant <= 24'd0;
-                        end else begin
+
                             
                             if (final_exp == 14'sd1 && rounded_mant[23] == 0) begin
-                                result_exp <= 0; 
+                                result_exp <= 0; // Subnormal 
                                 if (flag_inexact) flag_underflow <= 1;
                             end else begin
                                 result_exp <= final_exp[7:0]; 
+                                if (flag_inexact && is_tiny_after_round) flag_underflow <= 1;
                             end
                             result_mant <= rounded_mant[23:0];
-                        end
+                        
                     end
                     done <= 1; state <= WAITING;
                 end

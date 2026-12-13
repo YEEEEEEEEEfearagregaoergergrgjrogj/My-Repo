@@ -109,7 +109,9 @@ wire ID_is_mem_op;
 wire mem_pending_now_or_soon, buffer_valid, buffer_pending_now_or_soon, buffer_block, mem_hold_now, mem_hold_adm;
 wire mem_busy;   // MEM.v occupancy, see the MEM occupancy comment below
 
-
+wire EX_is_mem_op, EX_live_reg_wr_en, EX_live_freg_wr_en;
+wire ex_is_float_load, mem_is_float_load;
+wire [31:0] MEM_inst;
 // A RAS-predicted jalr (see RAS.v) only needs the real EX-verified flush
 // when the prediction was actually wrong. A non-predicted jal/jalr
 // (ras_predicted_out=0, e.g. no RAS entry, RAS overflow, or a plain jal)
@@ -402,11 +404,35 @@ PipelineRegister #(.WIDTH(1)) m_ID_pred_taken (
 // all, since nothing could reach EX while a mem op was in flight; the buffer
 // scheme's admission relaxation is exactly what can now put a genuinely
 // dependent instruction in front of EX.
+wire        pending_reg_wr_en, pending_freg_wr_en;
+wire [ 4:0] pending_rd;
+
+
+wire buffer_wr_adm = mem_hold_adm & EX_has_result & ~buffer_valid & ~EX_is_mem_op;
+
+wire ID_reads_pending_buffer =
+    (buffer_wr_adm & (
+        (EX_live_reg_wr_en  & (EX_rd_out != 5'd0) &
+            ((decode_rs1 == EX_rd_out) | (decode_rs2 == EX_rd_out))) |
+        (EX_live_freg_wr_en &
+            ((decode_rs1 == EX_rd_out) | (decode_rs2 == EX_rd_out) | (decode_rs3 == EX_rd_out)))
+    )) |
+    (buffer_valid & (
+        (pending_reg_wr_en  & (pending_rd != 5'd0) &
+            ((decode_rs1 == pending_rd) | (decode_rs2 == pending_rd))) |
+        (pending_freg_wr_en &
+            ((decode_rs1 == pending_rd) | (decode_rs2 == pending_rd) | (decode_rs3 == pending_rd)))
+    ));
+
+assign ex_is_float_load  = ((EX_inst_out & `INST_FLW_MASK) == `INST_FLW) || ((EX_inst_out & `INST_FLD_MASK) == `INST_FLD);
+assign mem_is_float_load = ((MEM_inst    & `INST_FLW_MASK) == `INST_FLW) || ((MEM_inst    & `INST_FLD_MASK) == `INST_FLD);
+
 assign ID_reads_pending_load = ID_pc_valid_out & (
-    (EX_mem_rd_en_out & (EX_rd_out != 5'd0) &
+    (EX_mem_rd_en_out & (ex_is_float_load  | (EX_rd_out != 5'd0)) &
         ((decode_rs1 == EX_rd_out) | (decode_rs2 == EX_rd_out) | (decode_rs3 == EX_rd_out))) |
-    (MEM_mem_rd_en & (MEM_rd != 5'd0) &
-        ((decode_rs1 == MEM_rd) | (decode_rs2 == MEM_rd) | (decode_rs3 == MEM_rd)))
+    (MEM_mem_rd_en    & (mem_is_float_load | (MEM_rd    != 5'd0)) &
+        ((decode_rs1 == MEM_rd)    | (decode_rs2 == MEM_rd)    | (decode_rs3 == MEM_rd))) |
+    ID_reads_pending_buffer
 );
 
 wire [31:0] wb_data_in, reg_data1_out, reg_data2_out;
@@ -486,7 +512,7 @@ wire id_rs1_hazard = (decode_rs1 != 5'd0) &
 wire [31:0] id_jalr_target = reg_data1_out;
 wire        id_jalr_target_valid = ~id_rs1_hazard & (ID_inst_out[31:20] == 12'd0);
 
-wire MEM_freg_wr_en;     // from MEM
+wire MEM_freg_wr_en;    
 
 wire [4:0] FPU_flags;
 Exec m_EX(
@@ -623,7 +649,7 @@ Exec m_EX(
 // unlike mem_req (which only pulses on the one cycle it was admitted). This
 // is what reg_wr_en_i below needs: "is the thing departing EX *right now* a
 // mem op", not "did a mem op get admitted at some point in the past".
-wire EX_is_mem_op = EX_mem_rd_en_out || EX_mem_wr_en_out ||
+assign EX_is_mem_op = EX_mem_rd_en_out || EX_mem_wr_en_out ||
     (EX_mem_ctrl_out[1:0] == 2'b11) || (EX_mem_ctrl_out[2:1] == 2'b11);
 
 // MEM fast-path eligibility, classified here (off the dcache address/WE path): plain ld/st, cacheable, not misaligned.
@@ -645,7 +671,7 @@ always @(*) begin
         3'b001:  EX_result_r = ALU_out;
         3'b010:  EX_result_r = 32'b0; // mem: not ready yet at this cycle, see comment above
         3'b011:  EX_result_r = csr_rd_data;
-        3'b100:  EX_result_r = FPU_out;      //  FPU 
+        3'b100:  EX_result_r = FPU_out;      
         3'b101:  EX_result_r = bypass_out;
         3'b110:  EX_result_r = MUL_DIV_out;
         3'b111:  EX_result_r = NPU_out;
@@ -657,15 +683,15 @@ wire        MEM_pc_valid, MEM_is_impl;
 wire [31:0] MEM_pc_p4;
 wire        MEM_mem_wr_en;
 wire [ 3:0] MEM_mem_ctrl;
-wire [31:0] MEM_mem_addr, MEM_mem_data_wr, MEM_inst, MEM_rb_data;
+wire [31:0] MEM_mem_addr, MEM_mem_data_wr, MEM_rb_data;
 wire [ 3:0] MEM_mem_mask;
 wire        MEM_mem_cacheable;
 wire        MEM_mem_fast;
 
 // 1-slot pending buffer outputs (instantiated below); declared here for id_rs1_hazard.
-wire        pending_pc_valid, pending_is_impl, pending_reg_wr_en;
+wire        pending_pc_valid, pending_is_impl;
 wire [31:0] pending_pc_p4, pending_result;
-wire [ 4:0] pending_rd;
+
 wire        pending_mem_rd_en, pending_mem_wr_en;
 wire [ 3:0] pending_mem_ctrl;
 wire [31:0] pending_mem_addr, pending_mem_data_wr, pending_inst, pending_rb_data;
@@ -685,7 +711,7 @@ wire        pending_mem_fast;
 // (ID_is_mem_op keeps a second mem op from ever being admitted while an
 // earlier one is still in flight), so this mask is only load-bearing on the
 // direct path in practice, but is kept identical on both for consistency.
-wire EX_live_reg_wr_en = EX_reg_wr_en_out & EX_pc_valid_out & EX_is_impl_out & ~EX_is_mem_op;
+assign EX_live_reg_wr_en = EX_reg_wr_en_out & EX_pc_valid_out & EX_is_impl_out & ~EX_is_mem_op;
 
 // ---- 1-slot pending buffer ----
 // Lets one independent, non-mem instruction (op2) run ahead of a still-
@@ -736,9 +762,9 @@ assign buffer_pending_now_or_soon = buffer_valid | buffer_wr_en;
 assign buffer_block = mem_hold_adm & (buffer_valid | (EX_has_result & ~EX_is_mem_op));
 
 
-wire EX_live_freg_wr_en = EX_freg_wr_en_out & EX_pc_valid_out & EX_is_impl_out & ~EX_is_mem_op;
+assign EX_live_freg_wr_en = EX_freg_wr_en_out & EX_pc_valid_out & EX_is_impl_out & ~EX_is_mem_op;
 
-wire pending_freg_wr_en; 
+
 
 EX_MEM_Reg m_EX_pending(
     .clk (clk), .rst_n (rst_n),
@@ -754,8 +780,8 @@ EX_MEM_Reg m_EX_pending(
     .inst_i         (EX_inst_out), .rb_data_i      (EX_fwd_data2),
     .mem_cacheable_i (EX_mem_cacheable_out), .mem_fast_i (EX_mem_fast),
 
-    .freg_wr_en_i(EX_live_freg_wr_en),//新增
-    .freg_wr_en_o(pending_freg_wr_en),//新增
+    .freg_wr_en_i(EX_live_freg_wr_en),
+    .freg_wr_en_o(pending_freg_wr_en),
 
     .pc_valid_o  (pending_pc_valid), .is_impl_o   (pending_is_impl),
     .pc_p4_o     (pending_pc_p4), .rd_o        (pending_rd),
@@ -1007,8 +1033,6 @@ cpu_axiLite_bridge m_axi_lite_bridge (
 wire        WB_is_impl_out, WB_pc_valid_out;
 wire [31:0] WB_pc_out;
 
-wire mem_is_float_load = ((MEM_inst & `INST_FLW_MASK) == `INST_FLW) || ((MEM_inst & `INST_FLD_MASK) == `INST_FLD);
-
 
 wire wb_reg_wr_en  = mem_writeback_valid ? (MEM_mem_rd_en & ~mem_is_float_load) : MEM_reg_wr_en;
 wire wb_freg_wr_en = mem_writeback_valid ? (MEM_mem_rd_en &  mem_is_float_load) : MEM_freg_wr_en;
@@ -1048,31 +1072,28 @@ reg [2:0] fifo_func3;
 reg [2:0] fifo_frm;
 reg [4:0] fifo_rs2;
 always @(posedge clk or negedge rst_n) begin
-
-    if(!rst_n)begin
-    fifo_FPU_start <= 1'b0;
-    fifo_FPU_op_a <= 32'b0;
-    fifo_FPU_op_b <= 32'b0;
-    fifo_FPU_op_c <= 32'b0;
-
-    fifo_opcode <= 7'b0;
-    fifo_func7 <= 7'b0;
-    fifo_func3 <= 3'b0;
-    fifo_rs2 <= 5'b0;
-    fifo_frm <= 3'b0;
-    end
-
-    else begin
-    fifo_FPU_start <= FPU_start;
-    fifo_FPU_op_a <= FPU_in1;
-    fifo_FPU_op_b <= EX_freg_fwd_data2;
-    fifo_FPU_op_c <= EX_freg_fwd_data3;
-
-    fifo_opcode <= EX_inst_out[6:0];
-    fifo_func7 <= EX_inst_out[31:25];
-    fifo_func3 <= EX_inst_out[14:12];
-    fifo_rs2 <= EX_inst_out[24:20];
-    fifo_frm <= csr_rd_data[2:0];
+    if (!rst_n) begin
+        fifo_FPU_start <= 1'b0;
+        fifo_FPU_op_a  <= 32'b0;
+        fifo_FPU_op_b  <= 32'b0;
+        fifo_FPU_op_c  <= 32'b0;
+        fifo_opcode    <= 7'b0;
+        fifo_func7     <= 7'b0;
+        fifo_func3     <= 3'b0;
+        fifo_rs2       <= 5'b0;
+        fifo_frm       <= 3'b0;
+    end else begin
+        fifo_FPU_start <= FPU_start;
+        if (FPU_start) begin
+            fifo_FPU_op_a <= FPU_in1;
+            fifo_FPU_op_b <= EX_freg_fwd_data2;
+            fifo_FPU_op_c <= EX_freg_fwd_data3;
+            fifo_opcode   <= EX_inst_out[6:0];
+            fifo_func7    <= EX_inst_out[31:25];
+            fifo_func3    <= EX_inst_out[14:12];
+            fifo_rs2      <= EX_inst_out[24:20];
+            fifo_frm      <= csr_rd_data[2:0];
+        end
     end
 end
 

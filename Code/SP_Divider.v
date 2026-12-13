@@ -38,7 +38,7 @@ module SP_Divider (
     SP_Decoder decoder_b ( .fp_in(operand_b_reg), .sign_out(sign_b_dec), .exponent_out(exp_b_dec), .mantissa_out(mant_b_dec), .is_zero(is_b_zero), .is_infinity(is_b_infinity), .is_nan(is_b_nan), .is_denormal(is_b_denormal) );
     SP_Encoder encoder ( .sign_in(final_sign), .exponent_in(final_exp), .mantissa_in(final_mant), .fp_out(result) );
 
-    // local variables
+
     reg [3:0] state;
     localparam  WAITING = 4'd0,
                 SPECIAL_VAL = 4'd1,
@@ -64,6 +64,24 @@ module SP_Divider (
 
     reg lsb, g_bit, r_bit, s_bit, round_up;
     reg sticky_reg; 
+
+    reg is_tiny_after_round;
+
+    wire norm_g = quotient[div_precision-24];
+    wire norm_r = quotient[div_precision-25];
+    wire norm_s = (|quotient[div_precision-26:0]) | (|dividend);
+    reg  norm_round_up;
+
+    always @(*) begin
+        case (rounding_mode)
+            3'b000: norm_round_up = norm_g & (quotient[div_precision-23] | norm_r | norm_s); // RNE
+            3'b001: norm_round_up = 1'b0;                                                    // RTZ
+            3'b010: norm_round_up = (norm_g | norm_r | norm_s) & final_sign;                 // RDN
+            3'b011: norm_round_up = (norm_g | norm_r | norm_s) & ~final_sign;                // RUP
+            3'b100: norm_round_up = norm_g;                                                  // RMM
+            default: norm_round_up = 1'b0;
+        endcase
+    end
 
     always @(posedge clk or negedge rst_n) begin
         if (~rst_n) begin
@@ -91,6 +109,7 @@ module SP_Divider (
                 SPECIAL_VAL: begin
                     final_sign <= sign_a_dec ^ sign_b_dec;
 
+                    
                     if ((is_a_nan && ~mant_a_dec[22]) || (is_b_nan && ~mant_b_dec[22]) || 
                         (is_a_infinity && is_b_infinity) || (is_a_zero && is_b_zero)) begin
                         flag_invalid <= 1;
@@ -172,10 +191,13 @@ module SP_Divider (
                         quotient <= quotient << 1;
                         
                     end else begin
+                        is_tiny_after_round <= (exp_diff < 0) || 
+                                               ((exp_diff == 0) && !((&quotient[div_precision : div_precision-23]) && norm_round_up));
                         state <= NORMAL_CAL_1;
                     end
                 end 
-                       
+                    
+                    
                 NORMAL_CAL_1: begin
                     if (exp_diff < 1) begin
                         exp_diff <= exp_diff + 1;
@@ -198,7 +220,7 @@ module SP_Divider (
                         3'b001: round_up <= 1'b0; // RTZ
                         3'b010: round_up <= (g_bit | r_bit | s_bit) & final_sign; // RDN
                         3'b011: round_up <= (g_bit | r_bit | s_bit) & ~final_sign; // RUP
-                        3'b100: round_up <= (g_bit | r_bit | s_bit); //RMM
+                        3'b100: round_up <= g_bit ; //RMM
                         default: round_up <= 1'b0;
                     endcase
                     state <= ROUNDING_1;
@@ -206,10 +228,11 @@ module SP_Divider (
 
                 ROUNDING_1: begin
                     if (round_up) begin
+                        
                         quotient <= quotient + {24'b0, 1'b1, {(div_precision-23){1'b0}}};
                         round_up <= 0;
                     end else begin
-
+                        
                         if (quotient[div_precision+1]) begin
                             quotient <= quotient >> 1;
                             exp_diff <= exp_diff + 1;
@@ -223,16 +246,25 @@ module SP_Divider (
                     if (exp_diff > 254) begin
                         flag_overflow <= 1;
                         flag_inexact <= 1;
-                        final_exp <= 8'hFF; final_mant <= 0; // Inf
+                        
+                        if ((rounding_mode == 3'b001) ||                        // RTZ
+                            (rounding_mode == 3'b010 && !final_sign) ||         // RDN
+                            (rounding_mode == 3'b011 &&  final_sign)) begin     // RUP
+                            final_exp  <= 8'hFE;
+                            final_mant <= 24'h7FFFFF;
+                        end else begin
+                            final_exp  <= 8'hFF;
+                            final_mant <= 24'd0;
+                        end
                     end else begin
                         if (quotient[div_precision] == 0) begin
                             final_exp <= 8'd0; 
                         end else begin
-                            final_exp <= exp_diff[7:0]; // Normal Number
+                            final_exp <= exp_diff[7:0]; 
                         end
                         final_mant <= quotient[div_precision-1 : div_precision-23];
                         
-                        if (quotient[div_precision] == 0 && flag_inexact) begin
+                        if (is_tiny_after_round && flag_inexact) begin
                             flag_underflow <= 1;
                         end
                     end

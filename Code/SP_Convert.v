@@ -350,7 +350,7 @@ module SP_Convert (
                     case (s2_rounding_mode)
                         3'b000: round_up = g_bit & (lsb | r_bit | s_bit); 
                         3'b011: round_up = final_flag_inexact; 
-                        3'b100: round_up = final_flag_inexact; 
+                        3'b100: round_up = g_bit; 
                     endcase
                     final_result_int = s2_result_int + {63'b0, round_up};
                     if (final_result_int[63:32] != 0) begin
@@ -384,14 +384,14 @@ module SP_Convert (
                         3'b000: round_up = g_bit & (lsb | r_bit | s_bit); 
                         3'b010: round_up = final_flag_inexact & s2_sign_a_dec; 
                         3'b011: round_up = final_flag_inexact & ~s2_sign_a_dec; 
-                        3'b100: round_up = final_flag_inexact; 
+                        3'b100: round_up = g_bit; 
                     endcase
                     
                     final_result_int = s2_result_int + {63'b0, round_up};
                     
                     if (final_result_int[31:0] == {1'b1, 31'b0}) begin
-                        if (s2_sign_a_dec) final_result_int = INT32_MIN_VAL; 
-                        else begin final_flag_invalid = 1; final_flag_inexact = 0; final_result_int = INT32_MAX_VAL; end
+                        if (s2_sign_a_dec) final_result_int = INT32_MIN_VAL;//-2^(31)負最小 
+                        else begin final_flag_invalid = 1; final_flag_inexact = 0; final_result_int = INT32_MAX_VAL; end//正溢 沒有+2^(31)
                     end else if (s2_sign_a_dec) begin
                         final_result_int = {32'b0, -$signed(final_result_int[31:0])};
                     end
@@ -409,7 +409,7 @@ module SP_Convert (
                     3'b000: round_up = g_bit & (lsb | r_bit | s_bit); 
                     3'b010: round_up = final_flag_inexact & s2_final_sign; 
                     3'b011: round_up = final_flag_inexact & ~s2_final_sign;
-                    3'b100: round_up = final_flag_inexact; 
+                    3'b100: round_up = g_bit; 
                 endcase
                 
                 final_result_int = s2_result_int;

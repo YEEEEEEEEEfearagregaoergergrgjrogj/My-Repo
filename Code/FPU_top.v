@@ -1,3 +1,4 @@
+
 module FPU_top (
     input clk,
     input rst_n,
@@ -222,8 +223,7 @@ module FPU_top (
         .done(sp_fsgnj_done)
     );
 
-
-    // Done
+    
     assign FPU_done = sp_cmp_done | sp_convert_done | sp_divider_done | sp_sqrt_done | sp_min_max_done | sp_fused_done | sp_class_done | sp_fsgnj_done;
 
     reg [31:0] fma_operand_a, fma_operand_b, fma_operand_c;
@@ -261,7 +261,7 @@ module FPU_top (
                         enable_mask = 10'b0010000000; 
                         fma_operand_a = 32'h3F800000; 
                         fma_operand_b = operand_a;    
-                        fma_operand_c = operand_b;   
+                        fma_operand_c = operand_b;    
                         fma_is_sub    = 1'b0;         
                         fma_is_neg    = 1'b0;
                         result_out = sp_fused_result;
@@ -272,7 +272,7 @@ module FPU_top (
                         fma_operand_a = 32'h3F800000; 
                         fma_operand_b = operand_a;    
                         fma_operand_c = operand_b;    
-                        fma_is_sub    = 1'b1;         
+                        fma_is_sub    = 1'b1;        
                         fma_is_neg    = 1'b0;
                         result_out = sp_fused_result;
                         {fflags[4], fflags[2], fflags[1], fflags[0]} = {sp_fused_invalid, sp_fused_overflow, sp_fused_underflow, sp_fused_inexact};
@@ -281,8 +281,8 @@ module FPU_top (
                         enable_mask = 10'b0010000000; 
                         fma_operand_a = operand_a;    
                         fma_operand_b = operand_b;    
-                        fma_operand_c = 32'h80000000; 
-                        fma_is_sub    = 1'b0;         
+                        fma_operand_c = {operand_a[31] ^ operand_b[31],31'd0};
+                        fma_is_sub    = 1'b0;        
                         fma_is_neg    = 1'b0;
                         result_out = sp_fused_result;
                         {fflags[4], fflags[2], fflags[1], fflags[0]} = {sp_fused_invalid, sp_fused_overflow, sp_fused_underflow, sp_fused_inexact};
@@ -329,8 +329,8 @@ module FPU_top (
                     end
 
                     default: begin
-                        // Default to an invalid operation, return QNaN
-                        result_out     = 32'h7FC0_0000; // Default QNaN
+                        
+                        result_out     = 32'h7FC0_0000; 
                         fflags[4]      = 1'b1;
                     end
                 endcase
